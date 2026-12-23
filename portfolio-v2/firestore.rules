@@ -1,0 +1,75 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// Collection userMessages (ID: auto-generated) -> fields:
+//   name: string (required, 1..120 chars)
+//   email: string (required, valid email, <= 320 chars)
+//   message: string (required, 1..5000 chars)
+//   recaptchaResponse: string or null (optional, <= 4096 chars when string)
+//   createdAt: timestamp (required, must equal request.time via serverTimestamp())
+//
+// Access Matrix:
+// Collection userMessages ->
+//   create: public portfolio visitors (unauthenticated or authenticated) strictly validated by isValidUserMessage(request.resource.data)
+//   get, list, delete: admin only (shaakier.railoun115@gmail.com with email_verified == true)
+//   update: denied (contact submissions are immutable once sent)
+// All other collections: denied by default
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+        && request.auth.token.email == 'shaakier.railoun115@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() <= 320
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$");
+    }
+
+    function isValidOptionalRecaptcha(data) {
+      return !('recaptchaResponse' in data)
+        || data.recaptchaResponse == null
+        || (data.recaptchaResponse is string && data.recaptchaResponse.size() <= 4096);
+    }
+
+    function isValidUserMessage(data) {
+      return hasRequiredFields(['name', 'email', 'message', 'createdAt'])
+        && hasOnlyAllowedFields(['name', 'email', 'message', 'recaptchaResponse', 'createdAt'])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && isValidEmail(data.email)
+        && data.message is string
+        && data.message.size() >= 1
+        && data.message.size() <= 5000
+        && isValidOptionalRecaptcha(data)
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    match /userMessages/{messageId} {
+      allow get, list, delete: if isAdmin();
+      allow create: if isValidUserMessage(request.resource.data);
+      allow update: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
