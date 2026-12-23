@@ -141,6 +141,10 @@ import { projectFirestore } from '../firebase/config';
 const RECAPTCHA_SITE_KEY =
   process.env.VUE_APP_RECAPTCHA_SITE_KEY || '6LeOrG8pAAAAAEMBCWRhTBazsilQD_jbP4CAoJLl';
 const RECAPTCHA_SCRIPT_ID = 'google-recaptcha-v3-script';
+// HeroTofu forwards each submission to my inbox. The form ID is public by design.
+const HEROTOFU_ENDPOINT =
+  process.env.VUE_APP_HEROTOFU_ENDPOINT ||
+  'https://public.herotofu.com/v1/136cffa0-ca57-11ee-a1c1-7755cb567bfd';
 
 export default {
   name: 'ContactSection',
@@ -190,6 +194,20 @@ export default {
     },
     isValidEmail(value) {
       return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+    },
+    async sendEmailNotification(payload) {
+      const response = await fetch(HEROTOFU_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        throw new Error(`HeroTofu responded with HTTP ${response.status}`);
+      }
+      return response;
     },
     async getRecaptchaToken() {
       const isLocalhost =
@@ -250,14 +268,28 @@ export default {
 
       try {
         const recaptchaResponse = await this.getRecaptchaToken();
+        const payload = { name: this.name, email: this.email, message: this.message };
 
-        await addDoc(collection(projectFirestore, 'userMessages'), {
-          name: this.name,
-          email: this.email,
-          message: this.message,
-          recaptchaResponse,
-          createdAt: serverTimestamp(),
-        });
+        // Save a copy in Firestore and email it via HeroTofu in parallel.
+        // The submission counts as sent if at least one channel succeeds.
+        const [firestoreResult, emailResult] = await Promise.allSettled([
+          addDoc(collection(projectFirestore, 'userMessages'), {
+            ...payload,
+            recaptchaResponse,
+            createdAt: serverTimestamp(),
+          }),
+          this.sendEmailNotification(payload),
+        ]);
+
+        if (firestoreResult.status === 'rejected') {
+          console.error('Firestore save failed:', firestoreResult.reason);
+        }
+        if (emailResult.status === 'rejected') {
+          console.error('Email notification failed:', emailResult.reason);
+        }
+        if (firestoreResult.status === 'rejected' && emailResult.status === 'rejected') {
+          throw new Error('All contact channels failed.');
+        }
 
         this.name = '';
         this.email = '';
